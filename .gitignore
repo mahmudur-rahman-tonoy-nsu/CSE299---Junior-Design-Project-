@@ -1,0 +1,11 @@
+node_modules/
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+.env
+.env.*
+!.env.example
+mobile/.env
+mobile/.env.*
+!.env.example
+npm-debug.log*

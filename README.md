@@ -2,7 +2,7 @@
 
 **Find. Book. Park.**
 
-Parking Kothay is a Dhaka smart parking web app prototype. The browser interface is a single HTML file, and the Node.js API stores real registered users, parking listings, uploaded listing photos, and reservations in MongoDB.
+Parking Kothay is a Dhaka parking marketplace for drivers and parking owners. The browser interface is a single HTML file, and the Node.js API stores real registered users, parking listings, uploaded listing photos, and reservations in MongoDB.
 
 ## What is stored in MongoDB
 
@@ -19,7 +19,8 @@ Parking Kothay is a Dhaka smart parking web app prototype. The browser interface
 - Owner listing creation, editing, deletion, availability changes, and photo upload.
 - Google Maps share links on new listings.
 - Admin listing approvals and user management, including account edits and suspension.
-- SmartGuide recommendations based on the parking listings in the database. SmartGuide is a local simulated assistant, not a live AI model.
+- A separate SmartGuide section for drivers and parking owners. It uses Gemini when configured and a local website-specific fallback when the key is missing or the service is unavailable.
+- A React Native + Expo mobile app in `mobile/`, with TypeScript, AsyncStorage sessions, listing photos, driver bookings, owner listing submission, admin user/listing views, and SmartGuide.
 - Car and SUV rates are capped at ৳50/hour; motorcycle rates are ৳30/hour.
 - MongoDB is the source of truth for user accounts, listings, listing photos, and bookings.
 
@@ -49,7 +50,7 @@ Edit `.env` and set:
 - `JWT_SECRET` to a new random secret of at least 32 characters.
 - `ADMIN_EMAIL` and `ADMIN_PASSWORD` to the first administrator account. The seed script requires an admin password of at least 12 characters.
 
-Then install dependencies, create the first administrator, and start the app:
+Then install dependencies, create the first administrator, and start the API and website:
 
 ```bash
 npm install
@@ -58,6 +59,8 @@ npm start
 ```
 
 Open [http://localhost:3000](http://localhost:3000). Use this address instead of opening `index.html` directly so the frontend can reach the API.
+
+To enable Gemini, add a Google AI Studio API key to `GEMINI_API_KEY`. Keep the key in the server `.env`; it is never sent to the browser or mobile client. `GEMINI_MODEL` defaults to the screenshot's `gemini-2.0-flash` and can be changed if that model is unavailable for your API key. If the key is absent or an API call fails, SmartGuide uses its local Parking Kothay website help and listing matcher.
 
 Drivers and parking owners can register from the login page. Administrator accounts cannot be created from public registration; create the first one with `npm run seed:admin`. Later, an administrator can edit user roles in the Admin workspace.
 
@@ -69,6 +72,19 @@ Drivers and parking owners can register from the login page. Administrator accou
 - Bookings are written to MongoDB. Capacity is reduced when a booking is accepted and restored when it is cancelled.
 - API route summaries are available at [http://localhost:3000/api-docs](http://localhost:3000/api-docs) while the server is running.
 
+## Run the mobile app
+
+The mobile app lives in `mobile/` and uses Expo SDK 58, React Native, TypeScript, AsyncStorage, and Expo ImagePicker. The current Expo SDK requires Node.js 22.13 or later for the mobile tooling. Install dependencies and start Expo from that directory:
+
+```bash
+cd mobile
+npm install
+npx expo install --fix
+npm start
+```
+
+Set `EXPO_PUBLIC_API_URL` to the backend API address before starting Expo. Use `http://10.0.2.2:3000/api` for the Android emulator, `http://localhost:3000/api` for the iOS simulator, or `http://<your-computer-lan-ip>:3000/api` for a physical phone. The phone and development computer need to be on the same network. The mobile Profile screen also lets you change the API address; AsyncStorage saves that setting and the JWT session on the device. The mobile app signs in against the same MongoDB-backed API as the website; no local database setup is needed on the phone.
+
 ## API overview
 
 All API routes are served from `/api`. Protected routes require `Authorization: Bearer <token>`.
@@ -76,6 +92,7 @@ All API routes are served from `/api`. Protected routes require `Authorization: 
 | Purpose | Routes |
 | --- | --- |
 | Authentication | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` |
+| SmartGuide | `POST /api/assistant/chat` |
 | User profile | `PATCH /api/users/me` |
 | Public listings | `GET /api/listings` |
 | Owner listings and images | `GET /api/owner/listings`, `POST /api/owner/listings`, `PATCH` and `DELETE /api/owner/listings/:id`, image upload/removal routes |
@@ -91,6 +108,7 @@ All API routes are served from `/api`. Protected routes require `Authorization: 
 ├── server.js
 ├── seed-admin.js
 ├── package.json
+├── mobile/                 # Expo React Native app
 ├── .env.example
 ├── .gitignore
 └── README.md
@@ -104,4 +122,5 @@ GitHub stores the source code but does not run this Node.js API or MongoDB datab
 
 ## Important limitations
 
-This is a university project prototype, not a production service. SmartGuide is simulated; payment processing is not connected; QR check-in is manual; and login currently uses bearer tokens stored by the browser. Use a separate development database and strong credentials while testing.
+This app provides account management, owner listings, admin approvals, driver reservations, and website-specific SmartGuide help. SmartGuide uses Gemini only when a server-side API key is configured; otherwise it answers a small set of website and listing questions locally. Payment processing is not connected; QR check-in is manual; and web/mobile bearer tokens are stored on-device. Use a separate development database and strong credentials while testing.
+

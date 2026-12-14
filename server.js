@@ -3,7 +3,7 @@ require('dotenv').config();
 const path = require('node:path');
 const express = require('express');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -31,6 +31,7 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'", "'unsafe-inline'", 'https://unpkg.com', 'https://cdn.jsdelivr.net'],
+      scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://unpkg.com'],
       fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
       imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
@@ -145,10 +146,9 @@ function publicListing(listing) {
     price: listing.price,
     daily: listing.daily || 0,
     monthly: listing.monthly || 0,
+    motorcycleMonthly: listing.motorcycleMonthly || 0,
     spaces: listing.spaces,
     total: listing.total,
-    rating: listing.rating || 0,
-    distance: listing.distance || 1,
     verified: listing.status === 'approved',
     status: listing.status,
     vehicles: listing.vehicles || ['Car'],
@@ -230,21 +230,27 @@ function listingFields(body, { creating = false } = {}) {
     const area = body.area || '';
     fields.location = { type: 'Point', coordinates: coordinatesFromMapsUrl(mapUrl, area) };
   }
-  for (const key of ['price', 'daily', 'monthly', 'spaces', 'total']) {
+  for (const key of ['price', 'daily', 'monthly', 'motorcycleMonthly', 'spaces', 'total']) {
     if (body[key] !== undefined && body[key] !== '') {
       const value = Number(body[key]);
       if (!Number.isFinite(value) || value < 0) throw Object.assign(new Error(`${key} must be a nonnegative number.`), { status: 400 });
       fields[key] = value;
+      if (['spaces', 'total'].includes(key) && !Number.isInteger(value)) {
+        throw Object.assign(new Error(`${key} must be a whole number.`), { status: 400 });
+      }
     }
   }
-  if (fields.price !== undefined && fields.price > 50) throw Object.assign(new Error('Car hourly price cannot exceed ৳50.'), { status: 400 });
+  if (fields.price !== undefined && (fields.price < 1 || fields.price > 50)) throw Object.assign(new Error('Car hourly price must be between ৳1 and ৳50.'), { status: 400 });
+  if (fields.daily !== undefined && (fields.daily < 100 || fields.daily > 200)) throw Object.assign(new Error('Daily rate must be between ৳100 and ৳200.'), { status: 400 });
+  if (fields.monthly !== undefined && (fields.monthly < 1000 || fields.monthly > 2500)) throw Object.assign(new Error('Car/SUV monthly rate must be between ৳1,000 and ৳2,500.'), { status: 400 });
+  if (fields.motorcycleMonthly !== undefined && (fields.motorcycleMonthly < 800 || fields.motorcycleMonthly > 1200)) throw Object.assign(new Error('Motorcycle monthly rate must be between ৳800 and ৳1,200.'), { status: 400 });
   if (body.vehicles !== undefined) {
     const values = Array.isArray(body.vehicles) ? body.vehicles : String(body.vehicles).split(',');
     fields.vehicles = [...new Set(values.map(item => String(item).trim()).filter(item => ['Car', 'Motorcycle', 'SUV'].includes(item)))];
     if (!fields.vehicles.length) throw Object.assign(new Error('Choose at least one supported vehicle type.'), { status: 400 });
   }
   if (creating) {
-    for (const required of ['name', 'area', 'address', 'price', 'total', 'mapUrl']) {
+    for (const required of ['name', 'area', 'address', 'price', 'daily', 'monthly', 'motorcycleMonthly', 'total', 'mapUrl']) {
       if (fields[required] === undefined || fields[required] === '') throw Object.assign(new Error(`${required} is required.`), { status: 400 });
     }
     if (fields.total < 1) throw Object.assign(new Error('Capacity must be at least one space.'), { status: 400 });
@@ -259,6 +265,66 @@ function listingFields(body, { creating = false } = {}) {
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, database: DB_NAME }));
+
+function localAssistantReply(message, listings) {
+  const query = message.toLowerCase();
+  const siteTerms = /parking|park|book|booking|reservation|driver|owner|listing|photo|image|admin|account|register|sign.?in|password|approval|approve|price|rate|motorcycle|suv|car|availability|space|dhaka|gulshan|uttara|mirpur|dhanmondi|banani|maps|smartguide|payment|cancel|৳|tk|কোথায়|পার্কিং|বুক|ভাড়া|দাম|ছবি|অ্যাকাউন্ট|মালিক|ড্রাইভার/.test(query);
+  if (!siteTerms) return 'I can help with Parking Kothay: finding or booking a spot, listing parking, account roles, photos, approvals, prices, and availability. Ask me something about the website.';
+  if (/\b(book|booking|reserve|reservation)\b/.test(query)) return 'To book, sign in as a Driver, find an approved listing with available spaces, choose Book, then select your vehicle, date, time, and duration. Your reservation appears in Bookings.';
+  if (/\b(list|listing|owner|rent out|upload|photo|photos|image|images)\b/.test(query)) return 'To list a spot, register or sign in as a Parking Owner, open Add Parking, enter the location and rate, upload photos, and submit. The listing stays pending until an admin approves it.';
+  if (/\b(admin|approval|approve|pending)\b/.test(query)) return 'Admins review submitted parking listings and manage driver and owner accounts from the Admin workspace. Only approved listings appear in driver search.';
+  if (/\b(account|register|sign.?in|role|password)\b/.test(query)) return 'Drivers can register to find and book parking. Parking Owners can register to list spaces. Admin accounts are created by the project administrator.';
+  if (/\b(photo|photos|image|images)\b/.test(query)) return 'Parking Owners can upload up to 8 JPG, PNG, WebP, or GIF photos per listing. Photos are stored in MongoDB GridFS and shown with the listing.';
+  if (/\b(price|rate|motorcycle|suv|car)\b/.test(query)) return 'Car and SUV hourly rates are capped at ৳50. Motorcycle bookings use ৳30/hour. The final price and availability are shown in the booking flow.';
+  if (/\b(cancel|availability|spaces|available)\b/.test(query)) return 'Listing availability is managed by the Parking Owner. Drivers can cancel upcoming bookings from Bookings, which restores one available space.';
+  const areas = ['dhanmondi', 'gulshan', 'banani', 'panthapath', 'motijheel', 'mirpur', 'uttara', 'mohammadpur', 'badda', 'farmgate'];
+  const area = areas.find(item => query.includes(item));
+  const vehicle = /motorcycle|motorbike|bike|scooter/.test(query) ? 'Motorcycle' : /\bsuv\b/.test(query) ? 'SUV' : 'Car';
+  const budgetMatch = query.match(/(?:under|below|max|budget|within|৳|tk)\s*(\d{1,3})/i);
+  const budget = budgetMatch ? Number(budgetMatch[1]) : Infinity;
+  const matches = listings.filter(listing =>
+    (!area || `${listing.area} ${listing.name}`.toLowerCase().includes(area)) &&
+    (listing.vehicles || []).includes(vehicle) && listing.spaces > 0 &&
+    (vehicle === 'Motorcycle' ? 30 : listing.price) <= budget
+  ).slice(0, 3);
+  if (!matches.length) return 'I could not find an available approved listing matching that request. Try another Dhaka area, vehicle type, or budget.';
+  return `Here are available ${vehicle.toLowerCase()} parking options${area ? ` near ${area}` : ''}: ${matches.map(item => `${item.name} in ${item.area} (৳${vehicle === 'Motorcycle' ? 30 : item.price}/hour, ${item.spaces} spaces)`).join('; ')}. Availability is owner-managed and can change.`;
+}
+
+app.post('/api/assistant/chat', requireAuth, currentUser, allowRoles('driver', 'owner'), async (req, res) => {
+  const message = String(req.body.message || '').trim().slice(0, 1000);
+  if (!message) return fail(res, 400, 'Enter a message for SmartGuide.');
+  try {
+    const listings = await db.collection('listings').find({ status: 'approved', spaces: { $gt: 0 } })
+      .project({ name: 1, area: 1, address: 1, price: 1, spaces: 1, vehicles: 1 }).limit(100).toArray();
+    const localReply = localAssistantReply(message, listings);
+    if (!process.env.GEMINI_API_KEY) return res.json({ reply: localReply, source: 'fallback' });
+    const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: 'You are SmartGuide, a help assistant inside the Parking Kothay website. Answer only questions about Parking Kothay, its roles, account help, approved listings, bookings, parking photos, pricing, availability, listing review, and site features. If asked about anything unrelated, politely say you can only help with Parking Kothay. Use only the supplied website facts and listing data; do not invent features, claim a booking was made, or guarantee availability. Keep answers concise and include area, hourly price, and remaining spaces when recommending listings.' }] },
+          contents: [{ role: 'user', parts: [{ text: `Available listings (JSON): ${JSON.stringify(listings)}\n\nUser request: ${message}` }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 350 }
+        }),
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok) throw new Error(`Gemini returned HTTP ${response.status}`);
+      const data = await response.json();
+      const reply = data.candidates?.[0]?.content?.parts?.map(part => part.text || '').join('').trim();
+      if (!reply) throw new Error('Gemini returned an empty response.');
+      return res.json({ reply, source: 'gemini' });
+    } catch (error) {
+      console.warn('Gemini assistant unavailable; using local fallback:', error.message);
+      return res.json({ reply: localReply, source: 'fallback' });
+    }
+  } catch (error) {
+    console.error('Assistant listing lookup failed:', error);
+    return fail(res, 500, 'SmartGuide could not load parking availability. Please try again.');
+  }
+});
 
 app.post('/api/auth/register', authLimiter, async (req, res, next) => {
   try {
@@ -324,7 +390,10 @@ app.patch('/api/users/me', requireAuth, currentUser, async (req, res, next) => {
 app.get('/api/listings', async (req, res, next) => {
   try {
     const filter = { status: 'approved' };
-    if (req.query.area) filter.area = { $regex: String(req.query.area).slice(0, 80), $options: 'i' };
+    if (req.query.area) {
+      const area = String(req.query.area).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.area = { $regex: area, $options: 'i' };
+    }
     if (req.query.vehicle) filter.vehicles = String(req.query.vehicle);
     if (req.query.available === 'true') filter.spaces = { $gt: 0 };
     const listings = await db.collection('listings').find(filter).sort({ createdAt: -1 }).limit(100).toArray();
@@ -347,8 +416,8 @@ app.post('/api/owner/listings', requireAuth, currentUser, allowRoles('owner'), u
     for (const file of req.files || []) uploaded.push(await saveImage(file, req.user._id));
     const now = new Date();
     const listing = {
-      ...fields, ownerId: req.user._id, images: uploaded,
-      status: 'pending', rating: 0, distance: 1,
+      ...fields, ownerId: req.user._id, ownerName: req.user.fullName, images: uploaded,
+      status: 'pending',
       createdAt: now, updatedAt: now
     };
     const result = await db.collection('listings').insertOne(listing);
@@ -379,6 +448,9 @@ app.delete('/api/owner/listings/:id', requireAuth, currentUser, allowRoles('owne
     const id = objectId(req.params.id);
     if (!id) return fail(res, 400, 'Invalid listing ID.');
     const filter = req.user.role === 'admin' ? { _id: id } : { _id: id, ownerId: req.user._id };
+    if (await db.collection('bookings').findOne({ listingId: id })) {
+      return fail(res, 409, 'This listing has bookings and cannot be deleted. Set its availability to zero instead.');
+    }
     const listing = await db.collection('listings').findOneAndDelete(filter);
     if (!listing) return fail(res, 404, 'Listing not found or you do not own it.');
     await deleteImages(listing.images || []);
@@ -447,7 +519,8 @@ app.post('/api/bookings', requireAuth, currentUser, allowRoles('driver'), async 
     const hours = Number(req.body.hours);
     if (!listingId) return fail(res, 400, 'Choose a valid parking listing.');
     if (!['Car', 'Motorcycle', 'SUV'].includes(vehicle)) return fail(res, 400, 'Choose a supported vehicle type.');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < dhakaDate()) return fail(res, 400, 'Choose today or a future booking date.');
+    const parsedDate = new Date(`${date}T00:00:00.000Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || date < dhakaDate()) return fail(res, 400, 'Choose a valid date today or later.');
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return fail(res, 400, 'Choose a valid arrival time.');
     if (!Number.isInteger(hours) || hours < 1 || hours > 24) return fail(res, 400, 'Booking duration must be between 1 and 24 hours.');
     const listings = db.collection('listings');
@@ -459,13 +532,14 @@ app.post('/api/bookings', requireAuth, currentUser, allowRoles('driver'), async 
     if (!listing) return fail(res, 409, 'This listing is unavailable, not approved, or does not support that vehicle.');
     const hourlyRate = vehicle === 'Motorcycle' ? 30 : Math.min(50, listing.price);
     const platformFee = 10;
+    const parkingRate = hours === 24 && listing.daily > 0 ? listing.daily : hourlyRate * hours;
     const booking = {
       bookingCode: `PK-${Date.now().toString(36).toUpperCase()}`,
       listingId,
       ownerId: listing.ownerId,
       driverId: req.user._id,
       vehicle, date, time, hours, hourlyRate, platformFee,
-      total: hourlyRate * hours + platformFee,
+      total: parkingRate + platformFee,
       status: 'Upcoming',
       createdAt: new Date(),
       updatedAt: new Date()
@@ -499,6 +573,26 @@ app.get('/api/owner/bookings', requireAuth, currentUser, allowRoles('owner', 'ad
   } catch (error) { next(error); }
 });
 
+app.get('/api/admin/bookings', requireAuth, currentUser, allowRoles('admin'), async (_req, res, next) => {
+  try {
+    const rows = await db.collection('bookings').find({}).sort({ createdAt: -1 }).limit(1000).toArray();
+    const listingIds = [...new Map(rows.map(row => [String(row.listingId), row.listingId])).values()];
+    const driverIds = [...new Map(rows.filter(row => row.driverId).map(row => [String(row.driverId), row.driverId])).values()];
+    const [listings, drivers] = await Promise.all([
+      db.collection('listings').find({ _id: { $in: listingIds } }).toArray(),
+      db.collection('users').find({ _id: { $in: driverIds } }).project({ fullName: 1 }).toArray()
+    ]);
+    const listingsById = new Map(listings.map(listing => [String(listing._id), listing]));
+    const driversById = new Map(drivers.map(driver => [String(driver._id), driver.fullName]));
+    res.json({
+      bookings: rows.map(row => ({
+        ...publicBooking(row, listingsById.get(String(row.listingId))),
+        driverName: driversById.get(String(row.driverId)) || 'Unknown driver'
+      }))
+    });
+  } catch (error) { next(error); }
+});
+
 app.patch('/api/bookings/:bookingCode/cancel', requireAuth, currentUser, allowRoles('driver'), async (req, res, next) => {
   try {
     const booking = await db.collection('bookings').findOneAndUpdate(
@@ -524,6 +618,11 @@ app.patch('/api/owner/bookings/:bookingCode/status', requireAuth, currentUser, a
       filter, { $set: { status, updatedAt: new Date() } }, { returnDocument: 'after' }
     );
     if (!booking) return fail(res, 404, 'Booking not found, already updated, or outside your listings.');
+    if (status === 'Completed') {
+      await db.collection('listings').updateOne(
+        { _id: booking.listingId }, { $inc: { spaces: 1 }, $set: { updatedAt: new Date() } }
+      );
+    }
     const listing = await db.collection('listings').findOne({ _id: booking.listingId });
     res.json({ booking: publicBooking(booking, listing) });
   } catch (error) { next(error); }
@@ -559,6 +658,19 @@ app.get('/api/admin/users', requireAuth, currentUser, allowRoles('admin'), async
   try {
     const users = await db.collection('users').find({}, { projection: { passwordHash: 0 } }).sort({ createdAt: -1 }).limit(1000).toArray();
     res.json({ users: users.map(cleanUser) });
+  } catch (error) { next(error); }
+});
+
+app.get('/api/admin/stats', requireAuth, currentUser, allowRoles('admin'), async (_req, res, next) => {
+  try {
+    const [users, listings, bookings] = await Promise.all([
+      db.collection('users').aggregate([{ $group: { _id: '$role', count: { $sum: 1 } } }]).toArray(),
+      db.collection('listings').aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]).toArray(),
+      db.collection('bookings').aggregate([{ $group: { _id: '$status', count: { $sum: 1 }, total: { $sum: '$total' } } }]).toArray()
+    ]);
+    const count = (rows, key) => rows.find(row => row._id === key)?.count || 0;
+    const reservedValue = bookings.filter(row => row._id !== 'Cancelled').reduce((sum, row) => sum + row.total, 0);
+    res.json({ users: { total: users.reduce((sum, row) => sum + row.count, 0), drivers: count(users, 'driver'), owners: count(users, 'owner') }, listings: { total: listings.reduce((sum, row) => sum + row.count, 0), pending: count(listings, 'pending'), approved: count(listings, 'approved') }, bookings: { total: bookings.reduce((sum, row) => sum + row.count, 0), reservedValue } });
   } catch (error) { next(error); }
 });
 
@@ -627,13 +739,13 @@ app.get('/api-docs', (_req, res) => {
     service: 'Parking Kothay API',
     note: 'Send the JWT as Authorization: Bearer <token>. Owner and administrator routes are role-protected.',
     routes: [
-      'POST /api/auth/register', 'POST /api/auth/login', 'GET /api/auth/me', 'PATCH /api/users/me',
+      'POST /api/auth/register', 'POST /api/auth/login', 'GET /api/auth/me', 'PATCH /api/users/me', 'POST /api/assistant/chat',
       'GET /api/listings', 'GET /api/owner/listings', 'POST /api/owner/listings (multipart images[])',
       'PATCH /api/owner/listings/:id', 'DELETE /api/owner/listings/:id',
       'POST /api/owner/listings/:id/images', 'DELETE /api/owner/listings/:id/images/:imageId',
-      'POST /api/bookings', 'GET /api/bookings/mine', 'GET /api/owner/bookings', 'PATCH /api/bookings/:bookingCode/cancel', 'PATCH /api/owner/bookings/:bookingCode/status',
+      'POST /api/bookings', 'GET /api/bookings/mine', 'GET /api/owner/bookings', 'GET /api/admin/bookings', 'PATCH /api/bookings/:bookingCode/cancel', 'PATCH /api/owner/bookings/:bookingCode/status',
       'GET /api/admin/listings?status=pending', 'PATCH /api/admin/listings/:id/status',
-      'GET /api/admin/users', 'PATCH /api/admin/users/:id', 'DELETE /api/admin/users/:id', 'GET /api/images/:id'
+      'GET /api/admin/users', 'GET /api/admin/stats', 'PATCH /api/admin/users/:id', 'DELETE /api/admin/users/:id', 'GET /api/images/:id'
     ]
   });
 });
