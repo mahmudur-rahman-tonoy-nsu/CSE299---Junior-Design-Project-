@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Parking Kothay",
+    "slug": "parking-kothay",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": { "backgroundColor": "#0b1120" },
+    "ios": { "supportsTablet": true },
+    "android": { "package": "com.parkingkothay.app" },
+    "plugins": [
+      ["expo-image-picker", { "photosPermission": "Choose photos of your parking spot to add to its listing.", "microphonePermission": false }],
+      ["expo-location", { "locationWhenInUsePermission": "Allow Parking Kothay to find parking within 100 metres of your location." }]
+    ],
+    "extra": { "apiUrl": "http://localhost:3000/api" }
+  }
+}
